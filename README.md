@@ -348,3 +348,5 @@ Everything else is delegated.
 ## License
 
 MIT
+
+<!-- ruleset-test rs2-1045 -->
