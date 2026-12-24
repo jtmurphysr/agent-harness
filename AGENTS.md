@@ -570,5 +570,3 @@ Example:
 ---
 
 *AGENTS.md changes require `human-review` label — constitutional amendments are not auto-merged.*
-
-<!-- constraint-test ct-20261224-0939 — revert me -->
