@@ -38,7 +38,7 @@ You are not reviewing whether the code works. That's the engineer's job. You are
 - Two tokens, not one. — GH_PAT is used in ten places that only read and label. Widening it to workflow scope for one push path multiplies the blast radius of a leak by every one of them.
 
 **Critical architectural invariants:**
-1. No workflow pushes to main without CI having gated the change. compound-learning.yml is the current exception and is tracked; do not add another. `(invariant: no_unchecked_write_to_main)`
+1. No workflow pushes to main without CI having gated the change. No exceptions: compound-learning.yml was the last one and now opens a `compound` PR instead (2026-12-24); main refuses direct pushes from every principal by ruleset. `(invariant: no_unchecked_write_to_main)`
 2. .claude/agents/*.md are rendered from templates/*.template.md plus this file, by cli.render.render_agents. They are never edited by hand. validate_harness.py Pass 3 fails if they drift. `(invariant: rendered_agents_match_templates)`
 
 ## Your Standing Question Set

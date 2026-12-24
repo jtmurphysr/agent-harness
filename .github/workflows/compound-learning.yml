@@ -30,8 +30,10 @@ jobs:
       # exited 0 on every merge from April 27 onward. v1 replaced that gate
       # with `containsTrigger = !!inputs.prompt` for agent mode: the prompt is
       # the trigger, and the event type no longer participates.
-      # ruff must exist BEFORE the agent runs: it pushes straight to main, so the
-      # only moment it can format its own output is before its own commit. CI runs
+      # ruff must exist BEFORE the agent runs. Until 2026-12-24 it pushed straight
+      # to main, so the only moment it could format its own output was before its
+      # own commit; it now opens a PR, so lint would catch it, but the step stays
+      # because a red compound PR is noise a human has to clear. CI runs
       # `ruff format --check .` with no exclusions and ruff formats Python blocks
       # inside Markdown, so an unformatted learnings file turns main red for every
       # open PR -- and stays red until something else pushes. b91c91c did exactly
@@ -153,21 +155,39 @@ jobs:
 
             If the learning is informational only (no clear AGENTS.md change), skip this step.
 
-            ## Step 5: Commit and push
+            ## Step 5: Commit, push a branch, open a PR
 
-            Format first, then verify, then commit. Run these in order and do not
-            skip the check -- you are pushing directly to `main` with no CI in front
-            of you, so this block is the only thing standing between an unformatted
-            file and a red build for every other agent in the repo.
+            Format first, then verify, then commit. You are NOT pushing to `main`:
+            since 2026-12-24 `main` refuses direct pushes from every principal, and a
+            learning that edits AGENTS.md is an amendment to the constitution, which
+            a human merges. Run these in order and do not skip the check.
 
             ```
             ruff format docs/learnings/
             ruff format --check .
+            git checkout -B compound/pr-${{ github.event.pull_request.number }}
             git add docs/learnings/
             git add AGENTS.md  # only if modified
             git commit -m "compound: learnings from PR #${{ github.event.pull_request.number }}"
-            git push origin main
+            git push --force-with-lease -u origin compound/pr-${{ github.event.pull_request.number }}
+            gh pr create --base main \
+              --head compound/pr-${{ github.event.pull_request.number }} \
+              --label compound \
+              --title "compound: learnings from PR #${{ github.event.pull_request.number }}" \
+              --body "Learning extracted from PR #${{ github.event.pull_request.number }}. Docs only unless the diff touches AGENTS.md; an AGENTS.md change is a constitutional amendment and needs a human." \
+              || echo "PR already open for this branch -- fine, the push updated it."
             ```
+
+            `checkout -B` and `--force-with-lease` make a re-run of this job on the
+            same source PR replace the earlier learning instead of failing on an
+            existing branch. Keep the `--body` a plain string: no `$( )`, no pipes --
+            only `gh`, `git`, `mkdir` and `ruff` are on your Bash allowlist, and a
+            substitution that calls anything else is denied after the branch has
+            already been pushed.
+
+            Do not label it `agent-task`: that label routes the PR through the
+            spec-conformance gate, which has no issue to conform to here and would
+            fail. `compound` PRs are merged by a human after reading them.
 
             `ruff format --check .` MUST pass before you commit. If it reports a file
             would be reformatted, run `ruff format` on that file and re-check. Do not
@@ -199,9 +219,12 @@ jobs:
 
             Now analyze PR #${{ github.event.pull_request.number }} and begin.
 
-      # The deliverable is docs/learnings/pr-<N>.md committed to main -- Step 3
-      # writes it, Step 5 pushes it. The artifact below is only an execution
-      # log, so uploading it proves nothing about whether a learning exists.
+      # The deliverable is docs/learnings/pr-<N>.md on a pushed branch with an
+      # open PR against main -- Step 3 writes it, Step 5 pushes and opens the PR.
+      # (Until 2026-12-24 this pushed straight to main; a ruleset now refuses
+      # that, so "landed" means "branch pushed and PR exists".) The artifact
+      # below is only an execution log, so uploading it proves nothing about
+      # whether a learning exists.
       #
       # From April 27 to 2026-08-24 this job reported success on every run while
       # ANTHROPIC_API_KEY did not exist as a repo secret. The action received an
@@ -209,39 +232,61 @@ jobs:
       # `if-no-files-found` defaulted to `warn`, which also exits 0. Four months
       # of green checks and zero learnings, with nothing anywhere saying so.
       #
-      # Checking origin/main rather than the working tree is deliberate: the
-      # agent can write the file and still fail to push, and an unpushed
-      # learning is not a learning.
-      - name: Verify the learning landed on main
+      # Checking the remote branch rather than the working tree is deliberate:
+      # the agent can write the file and still fail to push, and an unpushed
+      # learning is not a learning. The PR check is the same idea one step on:
+      # a pushed branch nobody opened a PR for is a learning nobody will read.
+      - name: Verify the learning landed on its branch and a PR exists
         env:
           PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           set -uo pipefail
           f="docs/learnings/pr-${PR}.md"
-          git fetch --quiet origin main
-          if ! git cat-file -e "origin/main:$f" 2>/dev/null; then
-            echo "::error::$f is absent from origin/main -- the compound-learning agent produced no committed learning for PR #${PR}."
-            echo "origin/main is at $(git rev-parse --short origin/main)"
-            echo "docs/learnings/ on origin/main contains:"
-            git ls-tree --name-only "origin/main:docs/learnings" 2>/dev/null | sed 's/^/  /' \
-              || echo "  <directory absent>"
+          br="compound/pr-${PR}"
+          if ! git fetch --quiet origin "$br"; then
+            echo "::error::branch $br is absent from origin -- the compound-learning agent produced no pushed learning for PR #${PR}."
             exit 1
           fi
-          bytes=$(git cat-file -s "origin/main:$f")
+          if ! git cat-file -e "FETCH_HEAD:$f" 2>/dev/null; then
+            echo "::error::$f is absent from origin/$br -- the branch exists but carries no learning for PR #${PR}."
+            exit 1
+          fi
+          if ! n=$(gh api "repos/${{ github.repository }}/pulls?head=${{ github.repository_owner }}:$br&state=open" -q 'length'); then
+            echo "::error::could not query open PRs for $br (auth, rate limit or 5xx) -- cannot confirm the learning was proposed."
+            exit 1
+          fi
+          case "$n" in ''|*[!0-9]*)
+            echo "::error::PR query returned '$n', not a count -- cannot confirm the learning was proposed."
+            exit 1 ;;
+          esac
+          if [ "$n" -lt 1 ]; then
+            echo "::error::no open PR from $br -- the learning was pushed but never proposed. Open it: gh pr create --base main --head $br --label compound"
+            exit 1
+          fi
+          # Base and label, not just existence: an unlabelled PR or one aimed at the
+          # wrong branch is a learning that will sit unread.
+          meta=$(gh api "repos/${{ github.repository }}/pulls?head=${{ github.repository_owner }}:$br&state=open" \
+                   -q '.[0] | "\(.base.ref) \([.labels[].name] | index("compound") != null)"') || meta=""
+          case "$meta" in "main true") ;; *)
+            echo "::error::open PR from $br has base/label '$meta'; expected 'main true' (base main, label compound)."
+            exit 1 ;;
+          esac
+          bytes=$(git cat-file -s "FETCH_HEAD:$f")
           # The prompt's template alone exceeds this. 200B catches a stub or an
           # empty write without being brittle about how verbose a learning is.
           if [ "$bytes" -lt 200 ]; then
-            echo "::error::$f is only ${bytes}B on origin/main -- too small to be a real learning."
+            echo "::error::$f is only ${bytes}B on origin/$br -- too small to be a real learning."
             exit 1
           fi
-          echo "$f present on origin/main (${bytes}B)"
+          echo "$f present on origin/$br (${bytes}B), PR open"
           # Prevention above is a prompt instruction, which is not a guarantee.
           # This is the detection half: if the agent skipped the format step, fail
           # HERE, attributed to this run, rather than letting it surface weeks later
           # as a mystery lint failure on an unrelated PR.
-          git cat-file -p "origin/main:$f" > "${RUNNER_TEMP}/pr-${PR}.md"
+          git cat-file -p "FETCH_HEAD:$f" > "${RUNNER_TEMP}/pr-${PR}.md"
           if ! ruff format --check "${RUNNER_TEMP}/pr-${PR}.md" >/dev/null 2>&1; then
-            echo "::error::$f landed on origin/main unformatted. main is now red for every open PR until this is fixed. The agent skipped or failed the 'ruff format docs/learnings/' step. Fix: ruff format $f && git commit && git push."
+            echo "::error::$f landed on origin/$br unformatted. Its PR will fail lint until fixed. The agent skipped or failed the 'ruff format docs/learnings/' step. Fix on the branch: ruff format $f && git commit && git push."
             ruff format --diff "${RUNNER_TEMP}/pr-${PR}.md" 2>&1 | head -25
             exit 1
           fi
