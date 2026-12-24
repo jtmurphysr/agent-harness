@@ -570,3 +570,5 @@ Example:
 ---
 
 *AGENTS.md changes require `human-review` label — constitutional amendments are not auto-merged.*
+
+<!-- ruleset-test rs-20261224-1044 -->
