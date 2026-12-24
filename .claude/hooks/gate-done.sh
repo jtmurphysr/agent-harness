@@ -132,5 +132,3 @@ esac
 
 echo "[$HOOK_NAME] validate_harness + pytest green" >&2
 exit 0
-
-# constraint-test ct-20261224-0943 — revert me
