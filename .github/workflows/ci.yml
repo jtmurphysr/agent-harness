@@ -59,6 +59,12 @@ jobs:
   # rewriting -- so they are guarded here too (SRE BLOCK on PR #31, invariant
   # gate_fails_closed). The alternative, checking the gate out at base.sha,
   # means a PR that fixes the gate is reviewed by the broken gate.
+  #
+  # Since 2026-12-24 (PR #65, receipted): also all of .claude/ (the Stop gate and
+  # its wiring), AGENTS.md, CODEOWNERS, validate_harness.py, pyproject.toml, the
+  # pre-commit hook config and the scripts/test-*.sh that exercise the shell
+  # gates -- every file a merge decision or a reviewer's brief is read from. The
+  # list is maintained by hand and is a known drift risk against CODEOWNERS.
   workflow-guard:
     name: Workflow Change Guard
     runs-on: ubuntu-latest
@@ -76,8 +82,29 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           set -uo pipefail
-          changed=$(gh pr diff "$PR" --repo "${{ github.repository }}" --name-only)
-          hits=$(printf '%s\n' "$changed" | grep -E '^(\.github/workflows/|templates/|\.claude/agents/|\.factory/project_context\.md$|scripts/parse_review_verdict\.py$|reviewers/verdicts\.py$|scripts/check-spec-conformance\.sh$|scripts/refuse-held-issue\.sh$|scripts/resolve-predecessor\.sh$)' || true)
+          # Fail CLOSED on the input (SRE + architect, 2026-12-24): `gh pr diff` under
+          # `set -uo pipefail` with no status check left $changed empty on a rate
+          # limit, 5xx, expired PAT or diff-too-large 406, and the guard then reported
+          # "no workflow change" on no evidence (invariant: gate_fails_closed). The
+          # REST files endpoint also exposes previous_filename, so a rename that moves
+          # a guarded file OUT of its path is caught by its source path. REST, not
+          # `gh pr diff`/GraphQL: GH_PAT deliberately lacks read:org.
+          changed=$(gh api "repos/${{ github.repository }}/pulls/$PR/files" --paginate                       -q '.[] | .filename, (.previous_filename // empty)') || {
+            echo "::error::workflow-guard could not read the PR file list -- a guard that cannot see its input has not passed."
+            exit 1
+          }
+          [ -n "$changed" ] || {
+            echo "::error::workflow-guard: PR file list is empty -- refusing to report 'no workflow change' on no evidence."
+            exit 1
+          }
+          # 2026-12-24: widened after a receipted test. `.claude/agents/` was guarded
+          # but `.claude/hooks/` (the Stop gate), `.claude/settings.json` (what wires
+          # it), AGENTS.md (the constitution), validate_harness.py (what enforces it)
+          # and CODEOWNERS (who may approve changes to any of these) were not. A PR
+          # editing gate-done.sh + AGENTS.md passed this guard and merged in 4 s
+          # with zero reviews (PR #65). Same rule as the rest of this list: an agent
+          # may PROPOSE a change to what judges it; it may not land one alone.
+          hits=$(printf '%s\n' "$changed" | grep -E '^(\.github/workflows/|\.github/CODEOWNERS$|\.claude/|AGENTS\.md$|\.pre-commit-hooks\.yaml$|pyproject\.toml$|templates/|\.factory/project_context\.md$|scripts/validate_harness\.py$|scripts/test-[^/]+\.sh$|scripts/parse_review_verdict\.py$|reviewers/verdicts\.py$|scripts/check-spec-conformance\.sh$|scripts/refuse-held-issue\.sh$|scripts/resolve-predecessor\.sh$)' || true)
           if [ -z "$hits" ]; then
             echo "touches_workflows=false" >> "$GITHUB_OUTPUT"
             echo "No workflow or review-gate files changed."
@@ -97,7 +124,7 @@ jobs:
           # Build the comment in a file: a heredoc inside a YAML block scalar has to
           # stay indented, and markdown bold at column 0 reads as a YAML alias.
           {
-            echo '**Workflow Change Guard:** this PR modifies CI/automation or the review gate'"'"'s inputs (workflows, reviewer templates, rendered agents, project context, verdict parser):'
+            echo '**Workflow Change Guard:** this PR modifies CI/automation, the review gate'"'"'s inputs, or the rules themselves (workflows, CODEOWNERS, anything under .claude/ including the Stop gate and its wiring, AGENTS.md, validate_harness.py, reviewer templates, project context, verdict parser):'
             echo
             printf -- '- `%s`\n' $hits
             echo
